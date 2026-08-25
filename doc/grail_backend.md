@@ -36,9 +36,13 @@ The fabric contains only the VITRA data plane:
 - every GPE operand delay as delay choices `0..max_delay`;
 - every GPE compute unit with all generated operations and native latency;
 - every IOB input mux, operand delay, and affine memory controller;
-- every GIB output mux as an independent switch;
+- every live GIB output mux as an independent switch;
 - the hardware register on generated registered GIB track outputs;
-- exact top-level ADG fanout nets.
+- exact live top-level ADG fanout nets.
+
+Generated boundary links that have no internally reachable driver or sink are
+not schedulable data-plane resources and are excluded by a fixed-point
+reachability analysis.
 
 Component IDs and template IDs are deterministic and target-issued. Every pin
 must belong to exactly one fabric net. Controllers, scratchpad allocation,

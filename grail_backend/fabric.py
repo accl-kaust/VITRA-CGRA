@@ -62,6 +62,49 @@ class FabricComposer:
         self.boundary_inputs = defaultdict(list)
         self.boundary_outputs = {}
         self.pins = set()
+        top_connections = list(sources.adg["connections"].values())
+        live_outputs = {
+            (block, 0)
+            for block, instance in sources.top.items()
+            if instance["type"] in ("GPE", "IOB")
+        }
+        gib_routes = defaultdict(lambda: defaultdict(set))
+        for block, instance in sources.top.items():
+            if instance["type"] != "GIB":
+                continue
+            mux_inputs = defaultdict(set)
+            mux_outputs = {}
+            for src_id, src_type, src_port, dst_id, dst_type, dst_port in sources.connections(block):
+                if src_type == "This" and dst_type == "Muxn":
+                    mux_inputs[dst_id].add(src_port)
+                elif src_type == "Muxn" and dst_type == "This":
+                    mux_outputs[src_id] = dst_port
+                elif src_type == "This" and dst_type == "This":
+                    gib_routes[block][dst_port].add(src_port)
+            for mux, inputs in mux_inputs.items():
+                if mux in mux_outputs:
+                    gib_routes[block][mux_outputs[mux]].update(inputs)
+        live_inputs = set()
+        changed = True
+        while changed:
+            changed = False
+            for connection in top_connections:
+                source = (connection[0], connection[2])
+                sink = (connection[3], connection[5])
+                if source in live_outputs and sink not in live_inputs:
+                    live_inputs.add(sink)
+                    changed = True
+            for block, outputs in gib_routes.items():
+                for output, inputs in outputs.items():
+                    key = (block, output)
+                    if key not in live_outputs and any(
+                        (block, source) in live_inputs for source in inputs
+                    ):
+                        live_outputs.add(key)
+                        changed = True
+        self.driven_inputs = live_inputs
+        top_sources = {(connection[0], connection[2]) for connection in top_connections}
+        self.consumed_outputs = live_outputs & top_sources
 
     @staticmethod
     def _type_id(spec):
@@ -132,7 +175,12 @@ class FabricComposer:
         delays = {}
         for operand in range(operands):
             mux = mux_by_operand[operand]
-            choices = sorted(mux_sources[mux])
+            choices = sorted(
+                choice for choice in mux_sources[mux]
+                if (block, choice[0]) in self.driven_inputs
+            )
+            if not choices:
+                raise FabricError(f"{family.upper()} {block} operand {operand} has no driven input")
             templates = [
                 route(
                     f"in{raw}", f"in{raw}", "out", 0, "selector",
@@ -456,7 +504,14 @@ class FabricComposer:
         )
         track_outputs = attrs["num_output"] - ipin_count
         for output in range(attrs["num_output"]):
-            choices = sorted(paths[output], key=lambda item: item[0])
+            if (block, output) not in self.consumed_outputs:
+                continue
+            choices = sorted(
+                choice for choice in paths[output]
+                if (block, choice[0]) in self.driven_inputs
+            )
+            if not choices:
+                raise FabricError(f"GIB {block} output {output} has no driven route")
             registered = bool(attrs["track_reged"] and output < track_outputs)
             templates = [
                 route(
@@ -528,7 +583,7 @@ class FabricComposer:
             source = self.boundary_outputs.get((src_id, src_port))
             sinks = self.boundary_inputs.get((dst_id, dst_port))
             if source is None or not sinks:
-                raise FabricError(f"unresolved generated ADG connection {connection}")
+                continue
             grouped[source].update(sinks)
         for source, sinks in sorted(grouped.items()):
             self.add_net([source, *sinks])

@@ -228,7 +228,8 @@ object VitraSpec{
     var gpesSpecUpdate = false
     var iobsSpecUpdate = false
     var gibsSpecUpdate = false
-    for(kv <- jsonMap if attrs.contains(kv._1)){
+    for(kv <- jsonMap){
+      require(attrs.contains(kv._1), s"unknown VITRA spec attribute: ${kv._1}")
       kv._1 match {
         case "cgra_gpe_operations" =>
           attrs(kv._1) = kv._2.asInstanceOf[List[String]].to(ListBuffer)

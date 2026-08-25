@@ -76,12 +76,18 @@ class VitraSources:
                 module for module in adg["sub_modules"]
                 if module["type"] == instance["type"]
                 and module["id"] == instance["module_id"]
-                and module["attributes"].get("cfg_blk_index") == instance["cfg_blk_index"]
             ]
-            if len(matches) != 1:
-                raise FabricError(f"generated ADG instance {block} has {len(matches)} exact modules")
-            self.modules[block] = matches[0]
-            self.fields[block] = _configuration(block, matches[0]["attributes"])
+            unique = {
+                json.dumps(module, sort_keys=True, separators=(",", ":")): module
+                for module in matches
+            }
+            if len(unique) != 1:
+                raise FabricError(
+                    f"generated ADG instance {block} has {len(unique)} distinct exact modules"
+                )
+            module = next(iter(unique.values()))
+            self.modules[block] = module
+            self.fields[block] = _configuration(block, module["attributes"])
 
     def _validate(self):
         if not all(isinstance(item, dict) for item in (
