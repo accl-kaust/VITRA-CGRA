@@ -55,6 +55,7 @@ class RuntimeInstance:
     tile: int
     kind: str
     io_direction: Optional[str] = None
+    iob_index: Optional[int] = None
 
 
 @dataclass(frozen=True)

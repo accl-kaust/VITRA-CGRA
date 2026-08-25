@@ -119,12 +119,13 @@ class FabricComposer:
         self.types[type_id] = spec
         self.instances.append({"id": identifier, "type": type_id, "attrs": attrs})
         self.runtime[identifier] = RuntimeInstance(
-            type_id,
-            {item["id"]: item for item in templates},
-            encoder,
-            attrs["adg_id"],
-            attrs["tile"],
-            attrs["kind"],
+            type_id=type_id,
+            templates={item["id"]: item for item in templates},
+            encode=encoder,
+            adg_id=attrs["adg_id"],
+            tile=attrs["tile"],
+            kind=attrs["kind"],
+            iob_index=attrs.get("iob_index"),
         )
         for resource in spec["resources"]:
             if resource["kind"] == "pin":
@@ -137,13 +138,13 @@ class FabricComposer:
             raise FabricError(f"fabric net needs two pins, got {unique}")
         self.nets.append({"w": self.width, "pins": unique})
 
-    def mux_layout(self, block):
+    def mux_layout(self, block, sink_type="DelayPipe"):
         sources = defaultdict(list)
         operands = {}
         for src_id, src_type, src_port, dst_id, dst_type, dst_port in self.s.connections(block):
             if src_type == "This" and dst_type == "Muxn":
                 sources[dst_id].append((src_port, dst_port))
-            elif src_type == "Muxn" and dst_type == "DelayPipe":
+            elif src_type == "Muxn" and dst_type == sink_type:
                 operands[src_id] = dst_port
         return sources, operands
 
@@ -165,14 +166,15 @@ class FabricComposer:
             whole.low + (operand + 1) * width - 1,
         )
 
-    def add_mux_delay(self, family, top, common, attrs):
+    def add_mux_delay(self, family, top, common, attrs, *, with_delay=True):
         block = top["id"]
         operands = attrs["num_operands"]
-        mux_sources, mux_operands = self.mux_layout(block)
+        sink_type = "DelayPipe" if with_delay else "IOController"
+        mux_sources, mux_operands = self.mux_layout(block, sink_type)
         mux_by_operand = {operand: mux for mux, operand in mux_operands.items()}
         if set(mux_by_operand) != set(range(operands)):
             raise FabricError(f"{family.upper()} {block} does not expose every operand mux")
-        delays = {}
+        endpoints = {}
         for operand in range(operands):
             mux = mux_by_operand[operand]
             choices = sorted(
@@ -211,13 +213,15 @@ class FabricComposer:
                     "kind": f"{family}-input-mux",
                     "operand": operand,
                     "native_component": mux,
-                    **({"iob_index": top["iob_index"]} if family == "iob" else {}),
                 },
                 encode_mux,
                 templates,
             )
             for raw, _ in choices:
                 self.boundary_inputs[(block, raw)].append(f"{mux_id}.in{raw}")
+            if not with_delay:
+                endpoints[operand] = mux_id
+                continue
             field = self.delay_field(block, operand, operands)
             templates = [
                 route(
@@ -232,7 +236,7 @@ class FabricComposer:
                 return (BitClaim(field, value, decision_source(decision)),)
 
             delay_id = f"{family}_{block}.delay_{operand}"
-            delays[operand] = self.add_instance(
+            endpoints[operand] = self.add_instance(
                 delay_id,
                 {
                     "resources": [pin("in", self.width), pin("out", self.width), internal("delay")],
@@ -243,13 +247,12 @@ class FabricComposer:
                     **common,
                     "kind": f"{family}-delay",
                     "operand": operand,
-                    **({"iob_index": top["iob_index"]} if family == "iob" else {}),
                 },
                 encode_delay,
                 templates,
             )
             self.add_net([f"{mux_id}.out", f"{delay_id}.in"])
-        return mux_by_operand, delays
+        return mux_by_operand, endpoints
 
     def compose_gpe(self, top, attrs, common):
         block = top["id"]
@@ -380,11 +383,39 @@ class FabricComposer:
 
     def compose_iob(self, top, attrs, common):
         block = top["id"]
+        global_iob_index = self.s.global_iob_index(top)
+        common = {
+            **common,
+            "iob_index": global_iob_index,
+            "iob_local_index": top["iob_index"],
+        }
         operands = attrs["num_operands"]
-        _, delays = self.add_mux_delay("iob", top, common, attrs)
+        mode = attrs["iob_mode"]
+        has_delay = mode != 0
+        _, endpoints = self.add_mux_delay(
+            "iob", top, common, attrs, with_delay=has_delay
+        )
+        operation_names = self.s.iob_operations(mode)
         templates = []
-        for name in ("INPUT", "OUTPUT", "LOAD", "STORE"):
+        for name in operation_names:
             operation = self.s.operations[name]
+            if operation["numOperands"] > operands or operation["numRes"] > 1:
+                raise FabricError(
+                    f"generated IOB mode {mode} cannot implement operation {name}"
+                )
+            native = {
+                "native_is_store": int(
+                    name in ("OUTPUT", "STORE", "COUTPUT", "CSTORE")
+                ),
+                "direction": (
+                    "input" if name in ("INPUT", "LOAD", "CINPUT", "CLOAD")
+                    else "output"
+                ),
+            }
+            if mode != 0:
+                native["native_use_addr"] = int(
+                    name in ("LOAD", "STORE", "CLOAD", "CSTORE")
+                )
             templates.append({
                 "id": name,
                 "role": "exec",
@@ -393,19 +424,16 @@ class FabricComposer:
                 "outs": [["out0", operation["latency"]]] if operation["numRes"] else [],
                 "am": [{"res": "controller", "n": 1, "at": 0}],
                 "binds": [parameter_bind(bind) for bind in MEMORY_BINDS],
-                "attrs": {
-                    "native_is_store": int(name in ("OUTPUT", "STORE")),
-                    "native_use_addr": int(name in ("LOAD", "STORE")),
-                },
+                "attrs": native,
             })
-        fields = {
-            name: self.s.named_field(block, name)
-            for name in (
-                "BaseAddr", "Stride0", "Cycles0", "Stride1", "Cycles1",
-                "Stride2", "Cycles2", "Stride3", "Cycles3", "II", "Latency",
-                "IsStore", "UseAddr",
-            )
-        }
+        field_names = [
+            "BaseAddr", "Stride0", "Cycles0", "Stride1", "Cycles1",
+            "Stride2", "Cycles2", "Stride3", "Cycles3", "II", "Latency",
+            "IsStore",
+        ]
+        if mode != 0:
+            field_names.append("UseAddr")
+        fields = {name: self.s.named_field(block, name) for name in field_names}
         data_bytes = self.width // 8
 
         def encode_memory(decision, template, package, deployment):
@@ -443,14 +471,15 @@ class FabricComposer:
                 raise FabricError(f"{source}: access pattern exceeds declared memory region")
             scratchpad_base = deployment.base(memory_id)
             bank_size = self.s.adg["iob_spad_bank_size"]
-            accessible = set(self.s.adg["iob_to_spad_banks"][str(top["iob_index"])])
+            accessible = set(self.s.adg["iob_to_spad_banks"][str(global_iob_index)])
             first_bank = scratchpad_base // bank_size
             last_bank = (scratchpad_base + size - 1) // bank_size
             if not set(range(first_bank, last_bank + 1)) <= accessible:
                 raise FabricError(
-                    f"{source}: relocation range is not accessible to IOB {top['iob_index']}"
+                    f"{source}: relocation range is not accessible to IOB {global_iob_index}"
                 )
-            base_bytes = scratchpad_base + start_offset
+            group_base = min(accessible) * bank_size
+            base_bytes = scratchpad_base - group_base + start_offset
             if base_bytes % data_bytes:
                 raise FabricError(f"{source}: relocated base must align to {data_bytes} bytes")
             claims = [
@@ -458,8 +487,13 @@ class FabricComposer:
                 BitClaim(fields["II"], fields["II"].encode(package.ii), source),
                 BitClaim(fields["Latency"], fields["Latency"].encode(decision.time), source),
                 BitClaim(fields["IsStore"], fields["IsStore"].encode(template["attrs"]["native_is_store"]), source),
-                BitClaim(fields["UseAddr"], fields["UseAddr"].encode(template["attrs"]["native_use_addr"]), source),
             ]
+            if "UseAddr" in fields:
+                claims.append(BitClaim(
+                    fields["UseAddr"],
+                    fields["UseAddr"].encode(template["attrs"]["native_use_addr"]),
+                    source,
+                ))
             for index, (stride, trip) in enumerate(zip(strides, trips)):
                 field = fields[f"Stride{index}"]
                 claims.append(BitClaim(field, field.encode(stride // data_bytes, signed=True), source))
@@ -477,14 +511,18 @@ class FabricComposer:
                     internal("controller"),
                 ],
                 "templates": templates,
-                "attrs": {"kind": "iob-memory", "operations": ["INPUT", "OUTPUT", "LOAD", "STORE"]},
+                "attrs": {
+                    "kind": "iob-memory",
+                    "mode": mode,
+                    "operations": list(operation_names),
+                },
             },
-            {**common, "kind": "iob-memory", "iob_index": top["iob_index"]},
+            {**common, "kind": "iob-memory"},
             encode_memory,
             templates,
         )
-        for operand, delay_id in delays.items():
-            self.add_net([f"{delay_id}.out", f"{memory_id}.in{operand}"])
+        for operand, endpoint in endpoints.items():
+            self.add_net([f"{endpoint}.out", f"{memory_id}.in{operand}"])
         self.boundary_outputs[(block, 0)] = f"{memory_id}.out0"
 
     def compose_gib(self, top, attrs, common):

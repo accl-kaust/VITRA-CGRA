@@ -33,6 +33,7 @@ class VitraDesign:
         self.context_count = 1 << self.spec["cgra_lg_max_ii"]
         self.config_data_width = self.adg["cfg_data_width"]
         self.config_addr_width = self.adg["cfg_addr_width"]
+        self.config_addr_width_aligned = self.spec["cgra_cfg_addr_width_align"]
         self.config_block_offset = self.adg["cfg_blk_offset"]
         self.config_spad_data_width = self.adg["cfg_spad_data_width"]
         self.config_memory_base = self.axi["cfgmem_baseaddr"]
@@ -116,10 +117,8 @@ class VitraDesign:
             claims.extend(instance.encode(decision, template, mapping, deployment))
             active_tiles.add(instance.tile)
             if instance.kind == "iob-memory":
-                active_iobs.add(self.sources.top[instance.adg_id]["iob_index"])
-                direction = (
-                    "input" if template["op"] in ("INPUT", "LOAD") else "output"
-                )
+                active_iobs.add(instance.iob_index)
+                direction = template["attrs"]["direction"]
                 memory_decisions.append((decision, direction))
         for entry in mapping.io:
             matches = [
@@ -179,7 +178,12 @@ class VitraDesign:
             )
             entries.append(ConfigEntry(address, data))
         entries = tuple(entries)
-        words = pack_config_words(entries, self.config_spad_data_width)
+        words = pack_config_words(
+            entries,
+            word_width=self.config_spad_data_width,
+            data_width=self.config_data_width,
+            address_width=self.config_addr_width_aligned,
+        )
         word_bytes = self.config_spad_data_width // 8
         axi_writes = tuple(
             AxiWrite(

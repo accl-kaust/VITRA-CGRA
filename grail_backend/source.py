@@ -8,7 +8,14 @@ from pathlib import Path
 from .model import ConfigField, FabricError
 
 
-_MEMORY_OPS = {"INPUT", "OUTPUT", "LOAD", "STORE"}
+_IOB_MODE_OPS = {
+    0: ("INPUT", "OUTPUT"),
+    1: ("INPUT", "OUTPUT", "LOAD", "STORE"),
+    2: (
+        "INPUT", "OUTPUT", "LOAD", "STORE",
+        "CINPUT", "COUTPUT", "CLOAD", "CSTORE",
+    ),
+}
 
 
 def _integer(value, where, minimum=0):
@@ -123,6 +130,25 @@ class VitraSources:
                 for key, (actual, wanted) in sorted(drift.items())
             )
             raise FabricError("stale VITRA ADG: " + detail)
+        cfg_data_width = _integer(
+            self.spec.get("cgra_cfg_data_width"),
+            "cgra_cfg_data_width",
+            minimum=1,
+        )
+        cfg_addr_width = _integer(
+            self.spec.get("cgra_cfg_addr_width"),
+            "cgra_cfg_addr_width",
+            minimum=1,
+        )
+        cfg_addr_width_align = _integer(
+            self.spec.get("cgra_cfg_addr_width_align"),
+            "cgra_cfg_addr_width_align",
+            minimum=1,
+        )
+        if cfg_addr_width_align < cfg_addr_width:
+            raise FabricError(
+                "cgra_cfg_addr_width_align must cover cgra_cfg_addr_width"
+            )
         raw_ops = self.operations_document.get("Operations")
         required = {"name", "commutative", "latency", "accumulative", "numOperands", "numRes", "OPC"}
         if not isinstance(raw_ops, list) or not raw_ops:
@@ -138,19 +164,46 @@ class VitraSources:
             names.append(operation["name"])
         if len(names) != len(set(names)):
             raise FabricError("operations.json contains duplicate operation names")
-        missing = (set(self.spec.get("cgra_gpe_operations", ())) | _MEMORY_OPS) - set(names)
-        if missing:
-            raise FabricError(f"operations.json lacks live operations {sorted(missing)}")
         instances = self.adg.get("instances")
-        if not isinstance(instances, list) or not isinstance(self.adg.get("sub_modules"), list):
+        sub_modules = self.adg.get("sub_modules")
+        if not isinstance(instances, list) or not isinstance(sub_modules, list):
             raise FabricError("generated ADG lacks instances or sub_modules")
         if not isinstance(self.adg.get("connections"), dict):
             raise FabricError("generated ADG lacks connections")
+        iob_module_ids = {
+            item.get("module_id") for item in instances
+            if isinstance(item, dict) and item.get("type") == "IOB"
+        }
+        iob_modes = set()
+        for module in sub_modules:
+            if (
+                not isinstance(module, dict)
+                or module.get("type") != "IOB"
+                or module.get("id") not in iob_module_ids
+            ):
+                continue
+            mode = module.get("attributes", {}).get("iob_mode")
+            if mode not in _IOB_MODE_OPS:
+                raise FabricError(f"generated IOB has unsupported mode {mode!r}")
+            iob_modes.add(mode)
+        required_iob_ops = set().union(*(_IOB_MODE_OPS[mode] for mode in iob_modes))
+        missing = (
+            set(self.spec.get("cgra_gpe_operations", ())) | required_iob_ops
+        ) - set(names)
+        if missing:
+            raise FabricError(f"operations.json lacks live operations {sorted(missing)}")
         counts = Counter(item.get("type") for item in instances if isinstance(item, dict))
         expected_gpes = self.spec["cgra_tile_num"] * self.spec["tile_num_row"] * self.spec["tile_num_column"]
         expected_iobs = self.spec["cgra_tile_num"] * self.spec["cgra_iob_num_sides"] * self.spec["tile_num_column"]
         if counts["GPE"] != expected_gpes or counts["IOB"] != expected_iobs:
             raise FabricError(f"stale VITRA ADG instance counts {dict(counts)}")
+        global_iobs = [
+            self.global_iob_index(item)
+            for item in instances
+            if isinstance(item, dict) and item.get("type") == "IOB"
+        ]
+        if sorted(global_iobs) != list(range(expected_iobs)):
+            raise FabricError("generated ADG has duplicate or missing global IOB identities")
         iobs_per_tile = self.spec["cgra_iob_num_sides"] * self.spec["tile_num_column"]
         group_size = iobs_per_tile // 2
         expected_iob_banks = {}
@@ -208,6 +261,34 @@ class VitraSources:
             expected_axi[f"reg_exe_done_{index}"] = f"0x{(slot + index) * register_stride:X}"
         if self.axi != expected_axi:
             raise FabricError("stale AXI register map does not match live controller formula")
+
+    def global_iob_index(self, instance):
+        iobs_per_tile = (
+            self.spec["cgra_iob_num_sides"] * self.spec["tile_num_column"]
+        )
+        local = instance.get("iob_index")
+        tile = instance.get("tile")
+        if (
+            isinstance(local, bool)
+            or not isinstance(local, int)
+            or local < 0
+            or local >= iobs_per_tile
+            or isinstance(tile, bool)
+            or not isinstance(tile, int)
+            or tile < 0
+            or tile >= self.spec["cgra_tile_num"]
+        ):
+            raise FabricError(
+                f"generated IOB {instance.get('id')} has invalid tile-local identity"
+            )
+        return tile * iobs_per_tile + local
+
+    @staticmethod
+    def iob_operations(mode):
+        try:
+            return _IOB_MODE_OPS[mode]
+        except KeyError as error:
+            raise FabricError(f"unsupported generated IOB mode {mode!r}") from error
 
     def connections(self, block):
         raw = self.modules[block]["attributes"].get("connections")
