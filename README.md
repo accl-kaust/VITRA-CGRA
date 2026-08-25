@@ -55,64 +55,58 @@ After that, return to the Chipyard root before running sbt commands.
 
 ## Generate VITRA Verilog
 
-Run the generator from the Chipyard root. The recommended entry point for VITRA RTL generation is `tram.vitra.VerilogGen`.
+Run `tram.vitra.VerilogGen` from the Chipyard root. The generator loads
+`cgra-mg/src/main/vitra_spec/vitra_spec.json` before elaboration and writes the
+matching `operations.json`, `vitra_cgra_adg.json`, and `axilite_spec.json` back
+to that same directory.
 
 ```sh
 cd <chipyard-root>
-sbt "project fdra; runMain tram.vitra.VerilogGen -td /path/to/output" -mem 4096
+VITRA_SPEC_DIR="$PWD/generators/fdra/cgra-mg/src/main/vitra_spec" \
+  sbt "project fdra; runMain tram.vitra.VerilogGen -td /path/to/output" -mem 4096
 ```
 
-For example, to generate into this repository:
-
-```sh
-cd <chipyard-root>
-sbt "project fdra; runMain tram.vitra.VerilogGen -td generators/fdra/cgra-mg/vitrartl" -mem 4096
-```
-
-You can also use an interactive sbt session:
-
-```sh
-cd <chipyard-root>
-sbt
-project fdra
-runMain tram.vitra.VerilogGen -td /path/to/output
-```
-
-The `-td` option selects the target directory for generated files. Use a fresh output directory when testing a new architecture spec so older generated RTL is not overwritten by accident.
+`VITRA_SPEC_DIR` is optional when the repository is installed at
+`generators/fdra`; `-Dvitra.spec.dir=/absolute/path` is the equivalent JVM
+property. The generator fails when the selected directory or source spec is
+missing. `-td` controls only the Verilog destination, not the architecture
+metadata destination.
 
 ## Modify The VITRA Spec
 
-The main architecture configuration is:
+The authoritative architecture input is:
 
 ```text
-cgra-mg/src/main/scala/vitra/spec/VitraSpec.scala
+cgra-mg/src/main/vitra_spec/vitra_spec.json
 ```
 
-Different CGRA sizes, operation sets, and memory/interconnect settings are selected by editing `object VitraSpec`, especially the `attrs` map.
+Edit that file, then rerun `tram.vitra.VerilogGen`. Do not edit generated
+`operations.json`, `vitra_cgra_adg.json`, or `axilite_spec.json` independently:
+the Grail backend validates them against the source spec and rejects stale
+products.
 
-Reference specs are stored in:
+The defaults and typed JSON loader live in
+`cgra-mg/src/main/scala/vitra/spec/VitraSpec.scala`. Historical Scala examples
+under `cgra-mg/src/main/scala/vitra/spec/references` can inform a new JSON spec,
+but are not generator inputs.
 
-```text
-cgra-mg/src/main/scala/vitra/spec/references
+## Grail Architecture Backend
+
+`grail_backend` exports the complete schedulable VITRA data plane as
+`cgra-fabric/1` and strictly lowers matching `cgra-mapping/1` packages through
+the generated native configuration fields.
+
+```sh
+python3 -m grail_backend fabric /path/to/vitra-fabric.json
+python3 -m grail_backend lower /path/to/mapping.json /path/to/native.json \
+  --deployment /path/to/deployment.json
 ```
 
-Use these files as examples when building a new configuration:
-
-- `VitraSpec_smallscale.scala.bck` and `VitraSpec_largescale.scala.bck`: smaller or larger architecture examples.
-- `VitraSpec_6M.scala.bck`, `VitraSpec_9M.scala.bck`, `VitraSpec_11M.scala.bck`: capacity/scale-oriented examples.
-- `VitraSpec_BF16.scala.bck` and `VitraSpec_FP32.scala.bck`: operation set examples for BF16 and FP32 designs.
-- `VitraSpec_Int4x4.scala.bck` and `VitraSpec_Int6x6.scala.bck`: integer design examples.
-- `VitraSpec_tensor.scala.bck`: tensor-oriented configuration example.
-
-A typical workflow is:
-
-1. Choose the closest file from `references`.
-2. Compare or copy the relevant settings into `VitraSpec.scala`.
-3. Re-run `tram.vitra.VerilogGen` with a new `-td` output directory.
-4. Check the generated RTL and metadata, especially the operation set and ADG outputs.
+See [`doc/grail_backend.md`](doc/grail_backend.md) for resource boundaries,
+semantic binds, deployment input, fingerprinting, and native AXI packing.
 
 ## Relationship To FDRA
 
 This repository should not be read as a drop-in copy of the original FDRA documentation. The original FDRA flow included CGRA-MG, an LLVM/Polly-based App-Compiler, a CGRA-Compiler, benchmarks, and SoC application simulation scripts.
 
-In this tree, the actively documented flow is the VITRA CGRA hardware generator under Chipyard. Some FDRA-derived directories and scripts remain for compatibility, experiments, or historical reference, but new users should start from `VitraSpec.scala` and `tram.vitra.VerilogGen`.
+In this tree, the actively documented flow is the VITRA CGRA hardware generator under Chipyard. Some FDRA-derived directories and scripts remain for experiments or historical reference, but new users should start from `cgra-mg/src/main/vitra_spec/vitra_spec.json` and `tram.vitra.VerilogGen`.

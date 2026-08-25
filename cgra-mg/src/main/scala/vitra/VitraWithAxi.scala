@@ -23,31 +23,32 @@ import freechips.rocketchip.amba.axi4.{AXI4BundleParameters, AXI4Bundle}
 import java.io.File
 
 object VitraParam {
-  val dumpSpec : Boolean = true
-  val loadSpec : Boolean = false
+  val dumpSpec : Boolean = false
+  val loadSpec : Boolean = true
   val dumpOperationSet : Boolean = true
   val dumpADG : Boolean = true
-  // val rootDirPath = (new File("")).getAbsolutePath()
-  val rootDirPath = "/home/jhlou/chipyard"
-  // val vitra_spec_filename = rootDirPath + "/generators/fdra/cgra-mg/src/main/vitra_spec/vitra_spec.json"
-  // val operation_set_filename = rootDirPath + "/generators/fdra/cgra-mg/src/main/vitra_spec/operations.json"
-  // val cgra_adg_filename = rootDirPath + "/generators/fdra/cgra-mg/src/main/vitra_spec/vitra_cgra_adg.json"
-  // val axil_reg_spec_filename = rootDirPath + "/generators/fdra/cgra-mg/src/main/vitra_spec/axilite_spec.json"
-  val FPGAImp = false
-  val spec_dir = (
-    if(FPGAImp == true) "/home/jhlou/CGRVOPT/AXIFPGA/spec"
-    // else "/home/jhlou/chipyard/verilog"
-    // else "/home/jhlou/CGRVOPT/MatrixMeld/vitrartl_8x16/spec"
-    else "/home/jhlou/CGRVOPT/MatrixMeld/vitrartl_10x24/spec"
-    // else "/home/jhlou/CGRVOPT/MatrixMeld/vitrartl_6x6/spec"
-    // else "/home/jhlou/chipyard/generators/fdra/cgra-mg/src/main/vitra_spec"
+  private val repositorySpecDirs = Seq(
+    new File("generators/fdra/cgra-mg/src/main/vitra_spec"),
+    new File("cgra-mg/src/main/vitra_spec"),
+    new File("src/main/vitra_spec")
   )
+  val specDir : File = {
+    val configured = sys.props.get("vitra.spec.dir")
+      .orElse(sys.env.get("VITRA_SPEC_DIR"))
+      .map(new File(_))
+    configured.orElse(repositorySpecDirs.find(_.isDirectory))
+      .getOrElse(repositorySpecDirs.head)
+      .getCanonicalFile
+  }
+  require(specDir.isDirectory,
+    s"VITRA spec directory does not exist: ${specDir.getPath}")
 
-  val vitra_spec_filename = spec_dir + "/vitra_spec.json"
-  val operation_set_filename = spec_dir + "/operations.json"
-  val cgra_adg_filename = spec_dir + "/vitra_cgra_adg.json"
-  val axil_reg_spec_filename = spec_dir + "/axilite_spec.json"
-
+  val vitra_spec_filename = new File(specDir, "vitra_spec.json").getPath
+  val operation_set_filename = new File(specDir, "operations.json").getPath
+  val cgra_adg_filename = new File(specDir, "vitra_cgra_adg.json").getPath
+  val axil_reg_spec_filename = new File(specDir, "axilite_spec.json").getPath
+  require(new File(vitra_spec_filename).isFile,
+    s"VITRA source spec does not exist: $vitra_spec_filename")
 }
 
 class VitraWithAxi(/*opcodes: OpcodeSet*/)/*(implicit p: Parameters)*/ extends Module  {
@@ -55,11 +56,11 @@ class VitraWithAxi(/*opcodes: OpcodeSet*/)/*(implicit p: Parameters)*/ extends M
   // override def desiredName = "vitra"
   import VitraParam._
   // println(tram_spec_filename)
-  if(dumpSpec){ VitraSpec.dumpSpec(vitra_spec_filename) }
   if(loadSpec){ VitraSpec.loadSpec(vitra_spec_filename) }
+  if(dumpSpec){ VitraSpec.dumpSpec(vitra_spec_filename) }
   VitraSpec.attrs("dumpOperationSet") = dumpOperationSet
   if(dumpOperationSet){ VitraSpec.attrs("operation_set_filename") = operation_set_filename }
-  VitraSpec.attrs("dumpOperationSet") = dumpADG
+  VitraSpec.attrs("dumpADG") = dumpADG
   if(dumpADG){ VitraSpec.attrs("cgra_adg_filename") = cgra_adg_filename }
   println(s"adg path: $cgra_adg_filename")
   // scratchpad banks used for IOB

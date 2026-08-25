@@ -224,91 +224,83 @@ object VitraSpec{
   setDefaultTileGibsSpec()
   
   def loadSpec(jsonFile : String): Unit ={
-//     val jsonMap = IRHandler.loadIR(jsonFile)
-//     var gpes_spec_update = false
-//     var iobs_spec_update = false
-//     var gibs_spec_update = false
-//     for(kv <- jsonMap){
-//       if(attrs.contains(kv._1)){
-//         if(kv._1 == "cgra_gpe_operations") {
-//           attrs(kv._1) = kv._2.asInstanceOf[List[String]].to(ListBuffer)
-//         }else if(kv._1 == "cgra_gib_connect_flexibility"){
-//           attrs(kv._1) = kv._2.asInstanceOf[List[Int]]
-// //          attrs(kv._1) = mutable.Map() ++ kv._2.asInstanceOf[Map[String, Int]]
-//         } else if (kv._1 == "cgra_gpe_in_from_dir") {
-//           attrs(kv._1) = kv._2.asInstanceOf[List[Int]]
-//         } else if (kv._1 == "cgra_gpe_out_to_dir") {
-//           attrs(kv._1) = kv._2.asInstanceOf[List[Int]]
-//         } else if (kv._1 == "cgra_gpes") {
-//           gpes_spec_update = true
-//           val gpe_2d = kv._2.asInstanceOf[List[List[Any]]]
-//           val gpes_spec = ListBuffer[ListBuffer[GpeSpec]]()
-//           for (i <- gpe_2d.indices) {
-//             gpes_spec.append(new ListBuffer[GpeSpec])
-//             val gpe_1d = gpe_2d(i)
-//             for (j <- gpe_1d.indices) {
-//               val gpemap = gpe_1d(j).asInstanceOf[Map[String, Any]]
-//               val max_delay = gpemap("max_delay").asInstanceOf[Int]
-//               val operations = ListBuffer[String]() ++ gpemap("operations").asInstanceOf[List[String]]
-//               gpes_spec(i).append(GpeSpec(max_delay, operations))
-//             }
-//           }
-//           attrs("cgra_gpes") = gpes_spec
-//         } else if (kv._1 == "cgra_iobs") {
-//           iobs_spec_update = true
-//           val iob_2d = kv._2.asInstanceOf[List[List[Any]]]
-//           val iobs_spec = ListBuffer[ListBuffer[IobSpec]]()
-//           for (i <- iob_2d.indices) {
-//             iobs_spec.append(new ListBuffer[IobSpec])
-//             val iob_1d = iob_2d(i)
-//             for (j <- iob_1d.indices) {
-//               val iobmap = iob_1d(j).asInstanceOf[Map[String, Any]]
-//               val mode = iobmap("mode").asInstanceOf[Int]
-//               val maxDelay = iobmap("max_delay").asInstanceOf[Int]
-//               iobs_spec(i).append(IobSpec(mode, maxDelay))
-//             }
-//           }
-//           attrs("cgra_iobs") = iobs_spec
-//         } else if (kv._1 == "cgra_gibs") {
-//           gibs_spec_update = true
-//           val gib_2d = kv._2.asInstanceOf[List[List[Any]]]
-//           val gibs_spec = ListBuffer[ListBuffer[GibSpec]]()
-//           for (i <- gib_2d.indices) {
-//             gibs_spec.append(new ListBuffer[GibSpec])
-//             val gib_1d = gib_2d(i)
-//             for (j <- gib_1d.indices) {
-//               val gibmap = gib_1d(j).asInstanceOf[Map[String, Any]]
-//               val diag_iopin_connect = gibmap("diag_iopin_connect").asInstanceOf[Boolean]
-//               val fclist = gibmap("fc_list").asInstanceOf[List[Int]]
-//               gibs_spec(i).append(GibSpec(diag_iopin_connect, fclist))
-//             }
-//           }
-//           attrs("cgra_gibs") = gibs_spec
-//         }else{
-//           attrs(kv._1) = kv._2
-//         }
-//       }
-//     }
-//     if(gpes_spec_update == false){ // set default values
-//       setDefaultGpesSpec()
-//     }
-//     if(iobs_spec_update == false){ // set default values
-//       setDefaultIobsSpec()
-//     }
-//     if(gibs_spec_update == false) { // set default values
-//       setDefaultGibsSpec()
-//     }
+    val jsonMap = IRHandler.loadIR(jsonFile)
+    var gpesSpecUpdate = false
+    var iobsSpecUpdate = false
+    var gibsSpecUpdate = false
+    for(kv <- jsonMap if attrs.contains(kv._1)){
+      kv._1 match {
+        case "cgra_gpe_operations" =>
+          attrs(kv._1) = kv._2.asInstanceOf[List[String]].to(ListBuffer)
+        case "cgra_gib_connect_flexibility" |
+             "cgra_gpe_in_from_dir" |
+             "cgra_gpe_out_to_dir" =>
+          attrs(kv._1) = kv._2.asInstanceOf[List[Int]]
+        case "cgra_gpes" =>
+          gpesSpecUpdate = true
+          val rows = kv._2.asInstanceOf[List[List[Any]]]
+          attrs(kv._1) = ListBuffer(rows.map { row =>
+            ListBuffer(row.map { entry =>
+              val values = entry.asInstanceOf[Map[String, Any]]
+              GpeSpec(
+                values("max_delay").asInstanceOf[Int],
+                ListBuffer(values("operations").asInstanceOf[List[String]]: _*)
+              )
+            }: _*)
+          }: _*)
+        case "cgra_iobs" =>
+          iobsSpecUpdate = true
+          val sides = kv._2.asInstanceOf[List[List[Any]]]
+          attrs(kv._1) = ListBuffer(sides.map { side =>
+            ListBuffer(side.map { entry =>
+              val values = entry.asInstanceOf[Map[String, Any]]
+              IobSpec(
+                values("mode").asInstanceOf[Int],
+                values("max_delay").asInstanceOf[Int]
+              )
+            }: _*)
+          }: _*)
+        case "cgra_gibs" =>
+          gibsSpecUpdate = true
+          val rows = kv._2.asInstanceOf[List[List[Any]]]
+          attrs(kv._1) = ListBuffer(rows.map { row =>
+            ListBuffer(row.map { entry =>
+              val values = entry.asInstanceOf[Map[String, Any]]
+              GibSpec(
+                values("diag_iopin_connect").asInstanceOf[Boolean],
+                values("fc_list").asInstanceOf[List[Int]]
+              )
+            }: _*)
+          }: _*)
+        case _ =>
+          attrs(kv._1) = kv._2
+      }
+    }
+    if(!gpesSpecUpdate) setDefaultTileGpesSpec()
+    if(!iobsSpecUpdate) setDefaultTileIobsSpec()
+    if(!gibsSpecUpdate) setDefaultTileGibsSpec()
 
-//     // verification
-//     assert(attrs("cgra_iob_sram_addr_width").asInstanceOf[Int] == attrs("spad_bank_lg_size").asInstanceOf[Int] +
-//       log2Ceil(attrs("cgra_iob_sram_banks_coalesce").asInstanceOf[Int]))
-// //    assert(attrs("cgra_cfg_sram_addr_width").asInstanceOf[Int] == attrs("spad_bank_lg_size").asInstanceOf[Int] +
-// //      log2Ceil(attrs("cgra_cfg_sram_banks_cascade").asInstanceOf[Int]))
-// //    assert(attrs("cgra_cfg_sram_data_width").asInstanceOf[Int] == attrs("system_bus_beat_bits").asInstanceOf[Int])
-//     assert(attrs("spad_data_width").asInstanceOf[Int] == attrs("system_bus_beat_bits").asInstanceOf[Int])
-// //    if(attrs("cgra_iob_mode").asInstanceOf[Int] == SRAM_MODE){
-// //      assert(attrs("cgra_iob_sram_add_reg").asInstanceOf[Boolean] == true)
-// //    }
+    val tileRows = attrs("tile_num_row").asInstanceOf[Int]
+    val tileColumns = attrs("tile_num_column").asInstanceOf[Int]
+    val iobSides = attrs("cgra_iob_num_sides").asInstanceOf[Int]
+    val gpes = attrs("cgra_gpes").asInstanceOf[ListBuffer[ListBuffer[GpeSpec]]]
+    val iobs = attrs("cgra_iobs").asInstanceOf[ListBuffer[ListBuffer[IobSpec]]]
+    val gibs = attrs("cgra_gibs").asInstanceOf[ListBuffer[ListBuffer[GibSpec]]]
+    require(gpes.length == tileRows && gpes.forall(_.length == tileColumns),
+      "cgra_gpes dimensions must match tile_num_row x tile_num_column")
+    require(iobs.length == iobSides && iobs.forall(_.length == tileColumns),
+      "cgra_iobs dimensions must match cgra_iob_num_sides x tile_num_column")
+    require(gibs.length == tileRows + 1 && gibs.forall(_.length == tileColumns + 1),
+      "cgra_gibs dimensions must match (tile_num_row + 1) x (tile_num_column + 1)")
+    require(attrs("tile_spad_num_banks").asInstanceOf[Int] == iobSides * tileColumns,
+      "tile_spad_num_banks must equal cgra_iob_num_sides * tile_num_column")
+    require(attrs("cgra_iob_sram_addr_width").asInstanceOf[Int] ==
+      attrs("spad_bank_lg_size").asInstanceOf[Int] +
+        log2Ceil(attrs("cgra_iob_sram_banks_coalesce").asInstanceOf[Int]),
+      "cgra_iob_sram_addr_width does not match scratchpad geometry")
+    require(attrs("spad_data_width").asInstanceOf[Int] ==
+      attrs("system_bus_beat_bits").asInstanceOf[Int],
+      "spad_data_width must equal system_bus_beat_bits")
   }
 
   def dumpSpec(jsonFile : String): Unit={
