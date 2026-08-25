@@ -151,8 +151,6 @@ class VitraSources:
         expected_iobs = self.spec["cgra_tile_num"] * self.spec["cgra_iob_num_sides"] * self.spec["tile_num_column"]
         if counts["GPE"] != expected_gpes or counts["IOB"] != expected_iobs:
             raise FabricError(f"stale VITRA ADG instance counts {dict(counts)}")
-        if self.axi.get("reg_bit_width") != self.spec.get("axilite_datawidth"):
-            raise FabricError("stale AXI register map data width")
         iobs_per_tile = self.spec["cgra_iob_num_sides"] * self.spec["tile_num_column"]
         group_size = iobs_per_tile // 2
         expected_iob_banks = {}
@@ -166,19 +164,50 @@ class VitraSources:
                 expected_iob_banks.update((str(index), group) for index in group)
         if self.adg.get("iob_to_spad_banks") != expected_iob_banks:
             raise FabricError("stale VITRA ADG IOB-to-scratchpad bank assignment")
-        config_base = (1 << self.spec["spad_bank_lg_size"]) * self.spec["cgra_tile_num"] * iobs_per_tile
-        if self.axi.get("cfgmem_baseaddr") != config_base:
-            raise FabricError(
-                f"stale AXI cfgmem_baseaddr {self.axi.get('cfgmem_baseaddr')!r}; "
-                f"live generator requires {config_base}"
-            )
-        required_axi = {
-            "reg_cfg_base_addr_0", "reg_cfg_num_0", "reg_cfg_en_tile_0", "reg_cfg_en",
-            "reg_exe_iob_ens_0", "reg_exe_tile_ens_0", "reg_exe_start", "reg_exe_done_0",
+        config_base = (
+            (1 << self.spec["spad_bank_lg_size"])
+            * self.spec["cgra_tile_num"]
+            * iobs_per_tile
+        )
+        register_width = self.spec["axilite_datawidth"]
+        offset_bits = min(2, (register_width - 1).bit_length())
+        register_stride = 1 << offset_bits
+        cfg_chunks = self.spec["cgra_cfg_addr_width"] // register_width + 1
+        tile_chunks = self.spec["cgra_tile_num"] // register_width + 1
+        iob_chunks = (
+            self.spec["cgra_tile_num"] * iobs_per_tile + register_width - 1
+        ) // register_width
+        expected_axi = {
+            "axilite_addr_bit_with": (self.spec["axilite_addrspace"] - 1).bit_length(),
+            "reg_bit_width": register_width,
+            "tile_num": self.spec["cgra_tile_num"],
+            "tile_iob_bank_num": iobs_per_tile,
+            "cfgmem_baseaddr": config_base,
         }
-        missing_axi = required_axi - set(self.axi)
-        if missing_axi:
-            raise FabricError(f"stale AXI register map lacks {sorted(missing_axi)}")
+        slot = 0
+        for prefix, count in (
+            ("reg_cfg_base_addr", cfg_chunks),
+            ("reg_cfg_num", cfg_chunks),
+            ("reg_cfg_en_tile", tile_chunks),
+        ):
+            for index in range(count):
+                expected_axi[f"{prefix}_{index}"] = f"0x{(slot + index) * register_stride:X}"
+            slot += count
+        expected_axi["reg_cfg_en"] = f"0x{slot * register_stride:X}"
+        slot += 1
+        for prefix, count in (
+            ("reg_exe_iob_ens", iob_chunks),
+            ("reg_exe_tile_ens", tile_chunks),
+        ):
+            for index in range(count):
+                expected_axi[f"{prefix}_{index}"] = f"0x{(slot + index) * register_stride:X}"
+            slot += count
+        expected_axi["reg_exe_start"] = f"0x{slot * register_stride:X}"
+        slot += 1
+        for index in range(tile_chunks):
+            expected_axi[f"reg_exe_done_{index}"] = f"0x{(slot + index) * register_stride:X}"
+        if self.axi != expected_axi:
+            raise FabricError("stale AXI register map does not match live controller formula")
 
     def connections(self, block):
         raw = self.modules[block]["attributes"].get("connections")

@@ -46,8 +46,10 @@ reachability analysis.
 
 Component IDs and template IDs are deterministic and target-issued. Every pin
 must belong to exactly one fabric net. Controllers, scratchpad allocation,
-configuration addresses, packed configuration data, transport, and launch
-policy stay outside the fabric document.
+configuration addresses, packed configuration data, and launch policy are not
+schedulable resources. The target-owned `transport` metadata records each IOB's
+generated accessible scratchpad-bank set and the generated bank size; it does
+not expose controllers or configuration bits as fabric resources.
 
 VITRA's ALU exposes one native result even where an operation record describes
 multiple logical results. The fabric therefore exposes the one physical output;
@@ -88,8 +90,10 @@ directly into native `CyclesN`, uses package `ii`, and uses the committed absolu
 decision time for native latency. It never reconstructs the start offset from
 strides. The independently supplied start offset and pattern are checked against
 the declared region, and native `BaseAddr` is the deployment relocation plus
-`memoryStartOffsetBytes`. `memoryOffsetBytes` remains the host-transfer pointer
-offset. `INPUT` and `OUTPUT` clear `UseAddr`; `LOAD` and `STORE` set it.
+`memoryStartOffsetBytes`. `memoryOffsetBytes` is preserved in the emitted
+host-transfer record rather than folded into `BaseAddr`. Each `mapping.io` entry
+must match exactly one memory decision by node, instance, absolute time, and
+direction. `INPUT` and `OUTPUT` clear `UseAddr`; `LOAD` and `STORE` set it.
 Store-like operations set `IsStore`.
 
 Accumulative/vector templates require `accInit`, `accInterval`, `accCycles`,
@@ -111,7 +115,11 @@ configuration. A deployment file is:
 ```
 
 Keys are Grail's deterministic `memoryId` values and values are scratchpad byte
-bases. Every used memory ID needs a base; omission fails lowering.
+bases. Every used memory ID needs a base; omission fails lowering. The complete
+relocated region must lie in banks generated as accessible to its selected IOB.
+The native image emits one target-owned host-transfer record per memory
+decision, preserving its DFG node, memory ID, host offset, byte size, direction,
+scratchpad base, IOB instance, and absolute time.
 
 Native configuration claims are merged by `(block, bit)`. Conflicting decisions
 fail instead of using decision order. Touched 32-bit configuration words use the
@@ -120,7 +128,9 @@ is the 48-bit value `{address[15:0], data[31:0]}` and entries are packed
 continuously, least-significant entry first, into the generated configuration
 scratchpad word width. Full-AXI writes begin at generated `cfgmem_baseaddr`.
 Generated AXI-Lite writes set configuration base, entry count, active tile mask,
-and configuration enable.
+and configuration enable. Register addresses are byte addresses derived from
+the live controller's four-byte register stride (`0x00`, `0x04`, ...), not
+unscaled register indices.
 
 This packing follows `ConfigController.scala` and `VitraCGRAController.scala`.
 The historical compiler's `configuration.cpp` and the public

@@ -97,6 +97,11 @@ class VitraBackendTest(unittest.TestCase):
             }
             for bind in load["binds"]
         ))
+        transport = document["transport"]["iobs"][memory["id"]]
+        self.assertEqual(
+            transport["accessible_banks"],
+            self.design.adg["iob_to_spad_banks"][str(memory["attrs"]["iob_index"])],
+        )
         self.assertTrue(any(
             template["outs"][0][1] == 1
             for type_spec in document["types"].values()
@@ -192,6 +197,11 @@ class VitraBackendTest(unittest.TestCase):
                 "node": "n.load",
                 "instance": memory["id"], "template": load["id"], "time": 3,
                 "binds": binds,
+            }], [{
+                "node": "n.load",
+                "instance": memory["id"],
+                "time": 3,
+                "direction": "input",
             }], ii=2),
             deployment=VitraDeployment(memory_bases={7: 0x200}),
         )
@@ -207,6 +217,16 @@ class VitraBackendTest(unittest.TestCase):
         self.assertEqual(self.design.config_field(adg_id, "Latency").extract(block), 3)
         self.assertEqual(self.design.config_field(adg_id, "IsStore").extract(block), 0)
         self.assertEqual(self.design.config_field(adg_id, "UseAddr").extract(block), 1)
+        self.assertEqual(len(program.host_transfers), 1)
+        transfer = program.host_transfers[0]
+        self.assertEqual(transfer.node, "n.load")
+        self.assertEqual(transfer.memory_id, 7)
+        self.assertEqual(transfer.host_offset_bytes, 16)
+        self.assertEqual(transfer.size_bytes, 64)
+        self.assertEqual(transfer.direction, "input")
+        self.assertEqual(transfer.scratchpad_base_bytes, 0x200)
+        self.assertEqual(transfer.instance, memory["id"])
+        self.assertEqual(transfer.time, 3)
 
         with self.assertRaisesRegex(FabricError, "deployment base.*memoryId 7"):
             self.design.lower_mapping(_mapping(self.design, [{
@@ -214,6 +234,57 @@ class VitraBackendTest(unittest.TestCase):
                 "instance": memory["id"], "template": load["id"], "time": 3,
                 "binds": binds,
             }], ii=2))
+        with self.assertRaisesRegex(FabricError, "exactly one matching memory decision"):
+            self.design.lower_mapping(
+                _mapping(self.design, [{
+                    "node": "n.load",
+                    "instance": memory["id"], "template": load["id"], "time": 3,
+                    "binds": binds,
+                }], [{
+                    "node": "n.load",
+                    "instance": memory["id"],
+                    "time": 3,
+                    "direction": "output",
+                }], ii=2),
+                deployment=VitraDeployment(memory_bases={7: 0x200}),
+            )
+        accessible = set(
+            self.fabric["transport"]["iobs"][memory["id"]]["accessible_banks"]
+        )
+        inaccessible = next(
+            bank for bank in range(len(self.design.adg["iob_to_spad_banks"]))
+            if bank not in accessible
+        )
+        with self.assertRaisesRegex(FabricError, "not accessible"):
+            self.design.lower_mapping(
+                _mapping(self.design, [{
+                    "node": "n.load",
+                    "instance": memory["id"], "template": load["id"], "time": 3,
+                    "binds": binds,
+                }], ii=2),
+                deployment=VitraDeployment(memory_bases={
+                    7: inaccessible * self.design.adg["iob_spad_bank_size"],
+                }),
+            )
+
+    def test_axi_map_uses_live_controller_byte_addresses(self):
+        expected = {
+            "reg_cfg_base_addr_0": 0x00,
+            "reg_cfg_base_addr_1": 0x04,
+            "reg_cfg_num_0": 0x08,
+            "reg_cfg_num_1": 0x0C,
+            "reg_cfg_en_tile_0": 0x10,
+            "reg_cfg_en": 0x14,
+            "reg_exe_iob_ens_0": 0x18,
+            "reg_exe_iob_ens_1": 0x1C,
+            "reg_exe_tile_ens_0": 0x20,
+            "reg_exe_start": 0x24,
+            "reg_exe_done_0": 0x28,
+        }
+        self.assertEqual(
+            {name: self.design.axi_register(name) for name in expected},
+            expected,
+        )
 
     def test_axi_lowering_matches_lsb_packed_config_controller_stream(self):
         compute = _instance(self.fabric, "gpe-compute")

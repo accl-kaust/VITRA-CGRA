@@ -75,3 +75,14 @@ class AxiLiteWrite:
     address: int
     value: int
     width: int
+
+@dataclass(frozen=True)
+class HostTransfer:
+    node: str
+    memory_id: int
+    host_offset_bytes: int
+    size_bytes: int
+    direction: str
+    scratchpad_base_bytes: int
+    instance: str
+    time: int

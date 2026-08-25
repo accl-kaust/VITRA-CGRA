@@ -441,7 +441,16 @@ class FabricComposer:
             )
             if low < 0 or high + data_bytes > size:
                 raise FabricError(f"{source}: access pattern exceeds declared memory region")
-            base_bytes = deployment.base(memory_id) + start_offset
+            scratchpad_base = deployment.base(memory_id)
+            bank_size = self.s.adg["iob_spad_bank_size"]
+            accessible = set(self.s.adg["iob_to_spad_banks"][str(top["iob_index"])])
+            first_bank = scratchpad_base // bank_size
+            last_bank = (scratchpad_base + size - 1) // bank_size
+            if not set(range(first_bank, last_bank + 1)) <= accessible:
+                raise FabricError(
+                    f"{source}: relocation range is not accessible to IOB {top['iob_index']}"
+                )
+            base_bytes = scratchpad_base + start_offset
             if base_bytes % data_bytes:
                 raise FabricError(f"{source}: relocated base must align to {data_bytes} bytes")
             claims = [
@@ -609,6 +618,9 @@ class FabricComposer:
                 "tile": item["attrs"]["tile"],
                 "iob_index": item["attrs"]["iob_index"],
                 "adg_id": item["attrs"]["adg_id"],
+                "accessible_banks": list(self.s.adg["iob_to_spad_banks"][
+                    str(item["attrs"]["iob_index"])
+                ]),
             }
             for item in self.instances if item["attrs"]["kind"] == "iob-memory"
         }
@@ -631,7 +643,10 @@ class FabricComposer:
                 "cfg_addr_width": self.s.adg["cfg_addr_width"],
                 "cfg_blk_offset": self.s.adg["cfg_blk_offset"],
             },
-            "transport": {"iobs": dict(sorted(iobs.items()))},
+            "transport": {
+                "bank_size_bytes": self.s.adg["iob_spad_bank_size"],
+                "iobs": dict(sorted(iobs.items())),
+            },
             "grid": {
                 "rows": self.s.adg["tile_num_row"],
                 "cols": self.s.adg["tile_num_col"],

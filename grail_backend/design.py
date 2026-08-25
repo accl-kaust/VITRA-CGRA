@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .fabric import FabricComposer, canonical
 from .mapping import MappingPackage
-from .model import AxiLiteWrite, AxiWrite, ConfigEntry, FabricError
+from .model import AxiLiteWrite, AxiWrite, ConfigEntry, FabricError, HostTransfer
 from .program import NativeProgram, VitraDeployment, pack_config_words
 from .source import VitraSources
 
@@ -99,6 +99,7 @@ class VitraDesign:
         claims = []
         active_tiles = set()
         active_iobs = set()
+        memory_decisions = []
         for decision in mapping.decisions:
             instance = self._runtime.get(decision.instance)
             if instance is None:
@@ -116,10 +117,35 @@ class VitraDesign:
             active_tiles.add(instance.tile)
             if instance.kind == "iob-memory":
                 active_iobs.add(self.sources.top[instance.adg_id]["iob_index"])
+                direction = (
+                    "input" if template["op"] in ("INPUT", "LOAD") else "output"
+                )
+                memory_decisions.append((decision, direction))
         for entry in mapping.io:
-            instance = self._runtime.get(entry.instance)
-            if instance is None or instance.kind != "iob-memory":
-                raise FabricError(f"I/O node {entry.node} targets non-IOB instance {entry.instance}")
+            matches = [
+                record for record in memory_decisions
+                if record[0].node == entry.node
+                and record[0].instance == entry.instance
+                and record[0].time == entry.time
+                and record[1] == entry.direction
+            ]
+            if len(matches) != 1:
+                raise FabricError(
+                    f"I/O node {entry.node} requires exactly one matching memory decision"
+                )
+        host_transfers = tuple(
+            HostTransfer(
+                decision.node,
+                decision.binds["memoryId"],
+                decision.binds["memoryOffsetBytes"],
+                decision.binds["memorySizeBytes"],
+                direction,
+                deployment.base(decision.binds["memoryId"]),
+                decision.instance,
+                decision.time,
+            )
+            for decision, direction in memory_decisions
+        )
         bits = {}
         touched_words = set()
         for claim in claims:
@@ -177,6 +203,7 @@ class VitraDesign:
             axilite_writes,
             tuple(sorted(active_tiles)),
             tuple(sorted(active_iobs)),
+            host_transfers,
         )
 
     def _configuration_register_writes(self, count, active_tiles):

@@ -51,6 +51,7 @@ def _native_document(program):
         "axilite_writes": [asdict(item) for item in program.axilite_writes],
         "active_tiles": list(program.active_tiles),
         "active_iobs": list(program.active_iobs),
+        "host_transfers": [asdict(item) for item in program.host_transfers],
     }
 
 

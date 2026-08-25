@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Mapping, Tuple
 
-from .model import AxiLiteWrite, AxiWrite, ConfigEntry, FabricError
+from .model import AxiLiteWrite, AxiWrite, ConfigEntry, FabricError, HostTransfer
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,7 @@ class NativeProgram:
     axilite_writes: Tuple[AxiLiteWrite, ...]
     active_tiles: Tuple[int, ...]
     active_iobs: Tuple[int, ...]
+    host_transfers: Tuple[HostTransfer, ...] = ()
 
     def block_value(self, block):
         return self.block_values.get(block, 0)
